@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>wlk — walk tracker</title>
+<meta name="description" content="A live GPS walk tracker. Records your route on a map, shows real-time distance, time and pace, and saves every walk." />
+<meta name="theme-color" content="#0B1A1A" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="wlk" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%230B1A1A'/%3E%3Ctext x='50' y='68' font-family='Arial,sans-serif' font-size='52' font-weight='700' text-anchor='middle' fill='%23E8F4F0'%3Ew%3Ctspan fill='%23FF6B4A'%3El%3C/tspan%3Ek%3C/text%3E%3C/svg%3E" />
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
+<style>
+  :root{
+    --ink:#0B1A1A;          /* deep teal-black */
+    --panel:#0F2222;
+    --panel-2:#143030;
+    --hairline:rgba(180,255,230,.10);
+    --coral:#FF6B4A;        /* signal accent — the one bold element */
+    --coral-soft:rgba(255,107,74,.16);
+    --mint:#5EEAD4;         /* positive metric */
+    --text:#E8F4F0;
+    --muted:#7C9690;
+    --danger:#FF5470;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;margin:0}
+  body{
+    background:var(--ink);color:var(--text);
+    font-family:"Inter",system-ui,sans-serif;
+    overflow:hidden;position:fixed;inset:0;
+  }
+
+  /* ---------- Map ---------- */
+  #map{position:absolute;inset:0;background:var(--ink);z-index:1}
+  .leaflet-control-attribution{
+    background:rgba(11,26,26,.7)!important;color:var(--muted)!important;
+    font-family:"Space Mono",monospace!important;font-size:9px!important;
+  }
+  .leaflet-control-attribution a{color:var(--mint)!important}
+  .leaflet-control-zoom{display:none}
+
+  /* pulsing live position marker */
+  .pos-dot{position:relative}
+  .pos-dot .core{
+    width:16px;height:16px;border-radius:50%;background:var(--coral);
+    border:3px solid #fff;box-shadow:0 0 0 2px var(--coral),0 2px 10px rgba(0,0,0,.5);
+    position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)
+  }
+  .pos-dot .ring{
+    width:16px;height:16px;border-radius:50%;border:2px solid var(--coral);
+    position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+    animation:pulse 1.8s ease-out infinite
+  }
+  @keyframes pulse{0%{width:16px;height:16px;opacity:.9}100%{width:64px;height:64px;opacity:0}}
+  .flag{
+    width:14px;height:14px;border-radius:50%;border:3px solid #fff;
+    box-shadow:0 2px 8px rgba(0,0,0,.5)
+  }
+
+  /* ---------- Top bar ---------- */
+  .topbar{
+    position:absolute;top:0;left:0;right:0;z-index:600;
+    display:flex;align-items:center;justify-content:space-between;
+    padding:14px 16px;gap:12px;
+    background:linear-gradient(to bottom,rgba(11,26,26,.92),rgba(11,26,26,0));
+    pointer-events:none;
+  }
+  .brand{display:flex;align-items:baseline;gap:8px;pointer-events:auto}
+  .brand .mark{
+    font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:22px;
+    letter-spacing:-.04em;color:var(--text)
+  }
+  .brand .mark b{color:var(--coral)}
+  .brand .tag{
+    font-family:"Space Mono",monospace;font-size:10px;color:var(--muted);
+    text-transform:uppercase;letter-spacing:.18em
+  }
+  .seg{
+    display:flex;background:var(--panel);border:1px solid var(--hairline);
+    border-radius:999px;padding:3px;pointer-events:auto;backdrop-filter:blur(8px)
+  }
+  .seg button{
+    appearance:none;border:0;background:transparent;color:var(--muted);
+    font-family:"Inter";font-weight:600;font-size:13px;padding:7px 16px;
+    border-radius:999px;cursor:pointer;transition:.18s
+  }
+  .seg button.on{background:var(--coral);color:#1a0a05}
+
+  /* ---------- Bottom dock ---------- */
+  .dock{
+    position:absolute;left:0;right:0;bottom:0;z-index:600;
+    background:linear-gradient(to top,var(--ink) 62%,rgba(11,26,26,.85) 88%,rgba(11,26,26,0));
+    padding:26px 16px calc(18px + env(safe-area-inset-bottom));
+  }
+  .panel{
+    max-width:560px;margin:0 auto;
+    background:var(--panel);border:1px solid var(--hairline);
+    border-radius:22px;padding:18px 18px 16px;
+    box-shadow:0 -8px 40px rgba(0,0,0,.4)
+  }
+
+  /* metric cluster */
+  .metrics{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:6px;margin-bottom:6px}
+  .metric{padding:4px 2px}
+  .metric .v{
+    font-family:"Space Grotesk",sans-serif;font-weight:700;
+    font-size:clamp(28px,9vw,40px);line-height:1;letter-spacing:-.03em;
+    font-variant-numeric:tabular-nums
+  }
+  .metric.dist .v{color:var(--coral)}
+  .metric .u{font-family:"Space Grotesk";font-weight:500;font-size:14px;color:var(--muted);margin-left:3px}
+  .metric .k{
+    font-family:"Space Mono",monospace;font-size:10px;color:var(--muted);
+    text-transform:uppercase;letter-spacing:.16em;margin-top:7px
+  }
+
+  .telemetry{
+    font-family:"Space Mono",monospace;font-size:10.5px;color:var(--muted);
+    border-top:1px dashed var(--hairline);margin-top:10px;padding-top:10px;
+    display:flex;justify-content:space-between;gap:10px;letter-spacing:.02em
+  }
+  .telemetry .gps{display:flex;align-items:center;gap:6px}
+  .telemetry .acc-dot{width:7px;height:7px;border-radius:50%;background:var(--muted)}
+  .acc-good{background:var(--mint)!important}
+  .acc-ok{background:#E8C75E!important}
+  .acc-bad{background:var(--danger)!important}
+
+  /* controls */
+  .controls{margin-top:14px;display:flex;gap:10px}
+  .btn{
+    appearance:none;border:0;cursor:pointer;flex:1;
+    font-family:"Space Grotesk",sans-serif;font-weight:600;font-size:16px;
+    padding:16px;border-radius:14px;transition:transform .08s,filter .15s,background .15s;
+    display:flex;align-items:center;justify-content:center;gap:9px
+  }
+  .btn:active{transform:scale(.97)}
+  .btn:disabled{opacity:.4;cursor:not-allowed}
+  .btn-go{background:var(--coral);color:#1a0a05}
+  .btn-go:hover{filter:brightness(1.06)}
+  .btn-pause{background:var(--panel-2);color:var(--text);border:1px solid var(--hairline)}
+  .btn-stop{background:transparent;color:var(--danger);border:1px solid rgba(255,84,112,.4)}
+  .btn-ghost{background:var(--panel-2);color:var(--text);border:1px solid var(--hairline)}
+  .dot{width:11px;height:11px;border-radius:50%;background:#1a0a05}
+  .sq{width:10px;height:10px;border-radius:2px;background:currentColor}
+  .tri{width:0;height:0;border-left:11px solid currentColor;border-top:7px solid transparent;border-bottom:7px solid transparent}
+
+  .status{
+    text-align:center;font-family:"Space Mono",monospace;font-size:11px;
+    color:var(--muted);margin-top:11px;min-height:14px;letter-spacing:.04em
+  }
+  .status.live{color:var(--coral)}
+  .status .blink{animation:blink 1.4s steps(2,start) infinite}
+  @keyframes blink{50%{opacity:.25}}
+
+  /* ---------- History ---------- */
+  .history{max-height:46vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+  .history-head{
+    display:flex;align-items:baseline;justify-content:space-between;margin-bottom:12px
+  }
+  .history-head h2{
+    font-family:"Space Grotesk";font-weight:700;font-size:19px;margin:0;letter-spacing:-.02em
+  }
+  .history-head .sum{font-family:"Space Mono",monospace;font-size:11px;color:var(--mint)}
+  .walk-card{
+    display:flex;align-items:center;gap:14px;padding:13px 4px;
+    border-bottom:1px solid var(--hairline);cursor:pointer
+  }
+  .walk-card:active{opacity:.7}
+  .walk-card .when{flex:1;min-width:0}
+  .walk-card .when .d{font-weight:600;font-size:14px}
+  .walk-card .when .t{font-family:"Space Mono",monospace;font-size:10.5px;color:var(--muted);margin-top:3px}
+  .walk-card .stat{text-align:right;font-family:"Space Grotesk";font-weight:600}
+  .walk-card .stat .big{font-size:19px;color:var(--coral)}
+  .walk-card .stat .small{font-size:10px;color:var(--muted);font-family:"Space Mono"}
+  .walk-card .del{
+    background:none;border:0;color:var(--muted);font-size:18px;cursor:pointer;
+    padding:8px;border-radius:8px;line-height:1
+  }
+  .walk-card .del:hover{color:var(--danger);background:rgba(255,84,112,.1)}
+  .empty{
+    text-align:center;padding:30px 16px;color:var(--muted);
+    font-size:13px;line-height:1.6
+  }
+  .empty .big{font-family:"Space Grotesk";font-weight:600;font-size:16px;color:var(--text);margin-bottom:6px}
+
+  /* viewing-a-saved-walk banner */
+  .viewing{
+    display:none;align-items:center;justify-content:space-between;gap:12px;
+    background:var(--panel-2);border:1px solid var(--hairline);border-radius:14px;
+    padding:12px 14px;margin-bottom:12px
+  }
+  .viewing .info .d{font-family:"Space Grotesk";font-weight:600;font-size:15px}
+  .viewing .info .s{font-family:"Space Mono";font-size:10.5px;color:var(--muted);margin-top:3px}
+  .viewing button{
+    background:var(--coral);color:#1a0a05;border:0;border-radius:10px;
+    font-family:"Inter";font-weight:600;font-size:13px;padding:9px 14px;cursor:pointer
+  }
+  .vb-actions{display:flex;gap:8px;flex-shrink:0}
+  .viewing button.vb-ghost{
+    background:transparent;color:var(--mint);border:1px solid rgba(94,234,212,.4)
+  }
+
+  /* toast */
+  .toast{
+    position:absolute;left:50%;bottom:0;transform:translate(-50%,20px);
+    z-index:900;background:var(--text);color:var(--ink);
+    font-family:"Inter";font-weight:600;font-size:13px;
+    padding:11px 18px;border-radius:999px;opacity:0;pointer-events:none;
+    transition:.3s;box-shadow:0 8px 30px rgba(0,0,0,.4);white-space:nowrap
+  }
+  .toast.show{opacity:1;transform:translate(-50%,-16px)}
+
+  .hide{display:none!important}
+  @media (prefers-reduced-motion:reduce){
+    .pos-dot .ring{animation:none;display:none}
+    .status .blink{animation:none}
+  }
+  @media(min-width:760px){
+    .metric .v{font-size:42px}
+  }
+</style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="topbar">
+    <div class="brand">
+      <span class="mark">w<b>l</b>k</span>
+      <span class="tag">walk&nbsp;tracker</span>
+    </div>
+    <div class="seg">
+      <button id="tabTrack" class="on">Track</button>
+      <button id="tabHistory">Past walks</button>
+    </div>
+  </div>
+
+  <div class="dock">
+    <div class="panel">
+
+      <!-- TRACK VIEW -->
+      <div id="viewTrack">
+        <div class="metrics">
+          <div class="metric dist">
+            <span class="v" id="mDist">0.00</span><span class="u">km</span>
+            <div class="k">Distance</div>
+          </div>
+          <div class="metric">
+            <span class="v" id="mTime">0:00</span>
+            <div class="k">Time</div>
+          </div>
+          <div class="metric">
+            <span class="v" id="mPace">--:--</span>
+            <div class="k">Pace /km</div>
+          </div>
+        </div>
+
+        <div class="telemetry">
+          <span class="gps"><span class="acc-dot" id="accDot"></span><span id="gpsTxt">GPS idle</span></span>
+          <span id="coordTxt">--.----- , --.-----</span>
+        </div>
+
+        <div class="controls" id="controls">
+          <button class="btn btn-go" id="btnStart"><span class="dot"></span>Start walk</button>
+        </div>
+        <div class="status" id="status">Ready when you are. Tap start to begin tracking.</div>
+      </div>
+
+      <!-- HISTORY VIEW -->
+      <div id="viewHistory" class="hide">
+        <div class="viewing" id="viewingBanner">
+          <div class="info"><div class="d" id="vbDate"></div><div class="s" id="vbStats"></div></div>
+          <div class="vb-actions">
+            <button id="vbGpx" class="vb-ghost">GPX</button>
+            <button id="vbClear">Clear</button>
+          </div>
+        </div>
+        <div class="history-head">
+          <h2>Your walks</h2>
+          <span class="sum" id="histSum"></span>
+        </div>
+        <div class="history" id="histList"></div>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  // ---------- Map setup ----------
+  var map = L.map('map',{zoomControl:false,attributionControl:true}).setView([24.7136,46.6753],13); // Riyadh default
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{
+    maxZoom:20,
+    attribution:'&copy; OpenStreetMap &copy; CARTO'
+  }).addTo(map);
+
+  var posIcon = L.divIcon({className:'',html:'<div class="pos-dot"><div class="ring"></div><div class="core"></div></div>',iconSize:[16,16],iconAnchor:[8,8]});
+  function flagIcon(color){return L.divIcon({className:'',html:'<div class="flag" style="background:'+color+'"></div>',iconSize:[14,14],iconAnchor:[7,7]});}
+
+  // ---------- State ----------
+  var S = {
+    mode:'idle',          // idle | active | paused
+    watchId:null,
+    points:[],            // [{lat,lng,t,acc}]
+    distance:0,           // metres
+    startTs:null,         // ms when current run-segment started
+    accElapsed:0,         // ms accumulated before current segment (across pauses)
+    timer:null,
+    line:null,            // live polyline
+    marker:null,          // live position marker
+    started:false,        // got first fix this session
+    reviewLine:null, reviewStart:null, reviewEnd:null  // for history view
+  };
+
+  var MIN_MOVE = 3;       // metres — ignore jitter below this
+  var MAX_ACC  = 35;      // metres — ignore very inaccurate fixes for distance
+
+  // ---------- Helpers ----------
+  function $(id){return document.getElementById(id);}
+  function haversine(a,b){
+    var R=6371000,toR=Math.PI/180;
+    var dLat=(b.lat-a.lat)*toR, dLng=(b.lng-a.lng)*toR;
+    var la1=a.lat*toR, la2=b.lat*toR;
+    var h=Math.sin(dLat/2)*Math.sin(dLat/2)+Math.cos(la1)*Math.cos(la2)*Math.sin(dLng/2)*Math.sin(dLng/2);
+    return 2*R*Math.asin(Math.sqrt(h));
+  }
+  function fmtDur(ms){
+    var s=Math.floor(ms/1000),h=Math.floor(s/3600),m=Math.floor((s%3600)/60),ss=s%60;
+    if(h>0) return h+':'+String(m).padStart(2,'0')+':'+String(ss).padStart(2,'0');
+    return m+':'+String(ss).padStart(2,'0');
+  }
+  function fmtPace(distM,ms){
+    if(distM<20||ms<3000) return '--:--';
+    var pace=(ms/60000)/(distM/1000); // min per km
+    var m=Math.floor(pace),s=Math.round((pace-m)*60);
+    if(s===60){m++;s=0;}
+    if(m>59) return '--:--';
+    return m+':'+String(s).padStart(2,'0');
+  }
+  function fmtKm(m){return (m/1000).toFixed(2);}
+  var toastT;
+  function toast(msg){
+    var t=$('toast');t.textContent=msg;t.classList.add('show');
+    clearTimeout(toastT);toastT=setTimeout(function(){t.classList.remove('show');},2200);
+  }
+  function elapsed(){
+    var live = (S.mode==='active' && S.startTs) ? (Date.now()-S.startTs) : 0;
+    return S.accElapsed + live;
+  }
+
+  // ---------- Live display ----------
+  function render(){
+    $('mDist').textContent = fmtKm(S.distance);
+    $('mTime').textContent = fmtDur(elapsed());
+    $('mPace').textContent = fmtPace(S.distance, elapsed());
+  }
+  function setAcc(acc){
+    var d=$('accDot'),txt=$('gpsTxt');
+    d.className='acc-dot';
+    if(acc==null){txt.textContent='GPS idle';return;}
+    if(acc<=12){d.classList.add('acc-good');txt.textContent='GPS strong ±'+Math.round(acc)+'m';}
+    else if(acc<=30){d.classList.add('acc-ok');txt.textContent='GPS ok ±'+Math.round(acc)+'m';}
+    else{d.classList.add('acc-bad');txt.textContent='GPS weak ±'+Math.round(acc)+'m';}
+  }
+
+  // ---------- Geolocation ----------
+  function startWatch(){
+    if(!('geolocation' in navigator)){
+      setStatus('Geolocation is not available on this device.',false);
+      toast('No GPS on this device');
+      return false;
+    }
+    S.watchId = navigator.geolocation.watchPosition(onFix, onGeoErr, {
+      enableHighAccuracy:true, maximumAge:1000, timeout:15000
+    });
+    return true;
+  }
+  function stopWatch(){
+    if(S.watchId!=null){navigator.geolocation.clearWatch(S.watchId);S.watchId=null;}
+  }
+  function onGeoErr(err){
+    if(err.code===1){
+      setStatus('Location permission denied. Allow location access for this page, then start again.',false);
+      toast('Location blocked');
+      hardReset();
+    }else if(err.code===2){
+      setStatus('Position unavailable. Move to open sky and keep trying…',true);
+    }else{
+      setStatus('Still searching for a GPS signal…',true);
+    }
+  }
+  function onFix(pos){
+    var c=pos.coords;
+    var p={lat:c.latitude,lng:c.longitude,t:Date.now(),acc:c.accuracy};
+    setAcc(c.accuracy);
+    $('coordTxt').textContent = c.latitude.toFixed(5)+' , '+c.longitude.toFixed(5);
+
+    // marker + center
+    var ll=[p.lat,p.lng];
+    if(!S.marker){S.marker=L.marker(ll,{icon:posIcon,zIndexOffset:1000}).addTo(map);}
+    else S.marker.setLatLng(ll);
+
+    if(!S.started){ map.setView(ll, 17); S.started=true; }
+    else { map.panTo(ll,{animate:true,duration:.5}); }
+
+    if(S.mode!=='active') return; // only record while actively walking
+
+    // reject very poor fixes for distance accounting
+    var last = S.points[S.points.length-1];
+    if(last){
+      var d = haversine(last,p);
+      if(c.accuracy>MAX_ACC && d<25){ return; }   // noisy fix, skip
+      if(d<MIN_MOVE) return;                       // jitter while standing still
+      S.distance += d;
+    }
+    S.points.push(p);
+    if(!S.line){S.line=L.polyline([ll],{color:'#FF6B4A',weight:5,opacity:.9,lineJoin:'round',lineCap:'round'}).addTo(map);}
+    else S.line.addLatLng(ll);
+    render();
+  }
+
+  // ---------- Controls ----------
+  function setStatus(msg,live){
+    var el=$('status');el.textContent=msg;el.className='status'+(live?' live':'');
+  }
+  function setControls(html){$('controls').innerHTML=html;}
+
+  function go(){
+    // begin a brand new walk
+    S.points=[];S.distance=0;S.accElapsed=0;S.startTs=Date.now();S.started=false;
+    if(S.line){map.removeLayer(S.line);S.line=null;}
+    if(S.marker){map.removeLayer(S.marker);S.marker=null;}
+    if(!startWatch()) return;
+    S.mode='active';
+    render();
+    setControls(
+      '<button class="btn btn-pause" id="btnPause"><span class="sq"></span>Pause</button>'+
+      '<button class="btn btn-stop" id="btnStop"><span class="sq"></span>Finish</button>'
+    );
+    $('btnPause').onclick=pause; $('btnStop').onclick=finish;
+    setStatus('Tracking your walk','live');
+    $('status').innerHTML='<span class="blink">●</span> Tracking your walk — keep moving';
+    startTimer();
+  }
+  function pause(){
+    S.accElapsed += Date.now()-S.startTs; S.startTs=null;
+    S.mode='paused'; stopTimer();
+    setControls(
+      '<button class="btn btn-go" id="btnResume"><span class="tri"></span>Resume</button>'+
+      '<button class="btn btn-stop" id="btnStop"><span class="sq"></span>Finish</button>'
+    );
+    $('btnResume').onclick=resume; $('btnStop').onclick=finish;
+    setStatus('Paused — distance and time are held','false');
+    render();
+  }
+  function resume(){
+    S.startTs=Date.now(); S.mode='active';
+    setControls(
+      '<button class="btn btn-pause" id="btnPause"><span class="sq"></span>Pause</button>'+
+      '<button class="btn btn-stop" id="btnStop"><span class="sq"></span>Finish</button>'
+    );
+    $('btnPause').onclick=pause; $('btnStop').onclick=finish;
+    $('status').innerHTML='<span class="blink">●</span> Tracking your walk — keep moving';
+    startTimer();
+  }
+  function finish(){
+    var dur=elapsed();
+    stopTimer(); stopWatch();
+    if(S.distance<10 || S.points.length<2){
+      toast('Walk too short to save');
+      hardReset();
+      return;
+    }
+    var walk = {
+      id: Date.now(),
+      date: Date.now(),
+      distance: Math.round(S.distance),
+      duration: Math.round(dur),
+      pace: fmtPace(S.distance,dur),
+      route: (function(){
+        var t0 = S.points.length ? S.points[0].t : Date.now();
+        return S.points.map(function(p){
+          return [ +p.lat.toFixed(5), +p.lng.toFixed(5), Math.round((p.t - t0)/1000) ];
+        });
+      })()
+    };
+    saveWalk(walk);
+    toast('Walk saved · '+fmtKm(S.distance)+' km');
+    hardReset();          // clear live tracking layers + reset stats
+    showHistory();        // switch to the Past walks view (now includes this walk)
+    reviewWalk(walk);     // draw the walk you just finished on the map with a summary
+  }
+  function hardReset(){
+    stopTimer(); stopWatch();
+    S.mode='idle';S.points=[];S.distance=0;S.accElapsed=0;S.startTs=null;S.started=false;
+    if(S.line){map.removeLayer(S.line);S.line=null;}
+    if(S.marker){map.removeLayer(S.marker);S.marker=null;}
+    setAcc(null);
+    render();
+    setControls('<button class="btn btn-go" id="btnStart"><span class="dot"></span>Start walk</button>');
+    $('btnStart').onclick=go;
+    setStatus('Ready when you are. Tap start to begin tracking.',false);
+  }
+  function startTimer(){stopTimer();S.timer=setInterval(render,500);}
+  function stopTimer(){if(S.timer){clearInterval(S.timer);S.timer=null;}}
+
+  // ---------- Storage ----------
+  function saveWalk(w){
+    if(!window.storage){toast('Saved locally for this session only');return;}
+    try{ window.storage.set('walk:'+w.id, JSON.stringify(w), false); }
+    catch(e){ toast('Could not save walk'); }
+  }
+  function deleteWalk(id){
+    if(!window.storage) return;
+    try{ window.storage.delete('walk:'+id, false); }catch(e){}
+  }
+  function loadWalks(cb){
+    if(!window.storage){cb([]);return;}
+    window.storage.list('walk:',false).then(function(res){
+      var keys=(res&&res.keys)?res.keys:[];
+      if(!keys.length){cb([]);return;}
+      Promise.all(keys.map(function(k){
+        return window.storage.get(k,false).then(function(r){
+          try{return JSON.parse(r.value);}catch(e){return null;}
+        }).catch(function(){return null;});
+      })).then(function(list){
+        list=list.filter(Boolean).sort(function(a,b){return b.date-a.date;});
+        cb(list);
+      });
+    }).catch(function(){cb([]);});
+  }
+
+  // ---------- History view ----------
+  function showTrack(){
+    $('tabTrack').classList.add('on');$('tabHistory').classList.remove('on');
+    $('viewTrack').classList.remove('hide');$('viewHistory').classList.add('hide');
+    clearReview();
+  }
+  function showHistory(){
+    $('tabHistory').classList.add('on');$('tabTrack').classList.remove('on');
+    $('viewHistory').classList.remove('hide');$('viewTrack').classList.add('hide');
+    renderHistory();
+  }
+  function clearReview(){
+    if(S.reviewLine){map.removeLayer(S.reviewLine);S.reviewLine=null;}
+    if(S.reviewStart){map.removeLayer(S.reviewStart);S.reviewStart=null;}
+    if(S.reviewEnd){map.removeLayer(S.reviewEnd);S.reviewEnd=null;}
+    S.reviewWalk=null;
+    $('viewingBanner').style.display='none';
+  }
+  function renderHistory(){
+    var list=$('histList');
+    list.innerHTML='<div class="empty">Loading…</div>';
+    loadWalks(function(walks){
+      if(!walks.length){
+        $('histSum').textContent='';
+        list.innerHTML='<div class="empty"><div class="big">No walks yet</div>Head to the Track tab and record your first walk. It\'ll show up here with its route on the map.</div>';
+        return;
+      }
+      var totD=0,totT=0;
+      walks.forEach(function(w){totD+=w.distance;totT+=w.duration;});
+      $('histSum').textContent=walks.length+' walks · '+fmtKm(totD)+' km';
+      list.innerHTML='';
+      walks.forEach(function(w){
+        var d=new Date(w.date);
+        var card=document.createElement('div');card.className='walk-card';
+        card.innerHTML=
+          '<div class="when"><div class="d">'+d.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})+'</div>'+
+          '<div class="t">'+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+' · '+fmtDur(w.duration)+' · '+w.pace+' /km</div></div>'+
+          '<div class="stat"><div class="big">'+fmtKm(w.distance)+'</div><div class="small">km</div></div>'+
+          '<button class="del" title="Delete">&times;</button>';
+        card.querySelector('.when').onclick=function(){reviewWalk(w);};
+        card.querySelector('.stat').onclick=function(){reviewWalk(w);};
+        card.querySelector('.del').onclick=function(ev){
+          ev.stopPropagation();
+          deleteWalk(w.id);card.remove();
+          toast('Walk deleted');
+          if(!list.children.length) renderHistory();
+        };
+        list.appendChild(card);
+      });
+    });
+  }
+  function reviewWalk(w){
+    clearReview();
+    if(!w.route||w.route.length<2){toast('No route data for this walk');return;}
+    S.reviewWalk=w;
+    S.reviewLine=L.polyline(w.route,{color:'#FF6B4A',weight:5,opacity:.95,lineJoin:'round',lineCap:'round'}).addTo(map);
+    S.reviewStart=L.marker(w.route[0],{icon:flagIcon('#5EEAD4')}).addTo(map);
+    S.reviewEnd=L.marker(w.route[w.route.length-1],{icon:flagIcon('#FF6B4A')}).addTo(map);
+    // pad the bottom so the route sits above the control panel, not hidden behind it
+    var dock=document.querySelector('.dock');
+    var dockH=dock?dock.offsetHeight:280;
+    map.fitBounds(S.reviewLine.getBounds(),{
+      paddingTopLeft:[36,90],
+      paddingBottomRight:[36,dockH+24],
+      maxZoom:17
+    });
+    var d=new Date(w.date);
+    $('vbDate').textContent=d.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'});
+    $('vbStats').textContent=fmtKm(w.distance)+' km · '+fmtDur(w.duration)+' · '+w.pace+' /km';
+    $('viewingBanner').style.display='flex';
+  }
+
+  // ---------- GPX export ----------
+  function buildGPX(w){
+    var base=w.date||Date.now();
+    var name='Walk '+new Date(base).toISOString().slice(0,16).replace('T',' ');
+    var pts=w.route.map(function(p){
+      var lat=p[0], lng=p[1], sec=(p.length>2?p[2]:null);
+      var t=(sec!=null)?new Date(base+sec*1000).toISOString():null;
+      return '      <trkpt lat="'+lat+'" lon="'+lng+'">'+(t?'<time>'+t+'</time>':'')+'</trkpt>';
+    }).join('\n');
+    return '<?xml version="1.0" encoding="UTF-8"?>\n'+
+      '<gpx version="1.1" creator="wlk walk tracker" xmlns="http://www.topografix.com/GPX/1/1">\n'+
+      '  <metadata><name>'+name+'</name><time>'+new Date(base).toISOString()+'</time></metadata>\n'+
+      '  <trk><name>'+name+'</name><trkseg>\n'+pts+'\n  </trkseg></trk>\n</gpx>\n';
+  }
+  function downloadGPX(w){
+    if(!w||!w.route||w.route.length<2){toast('No route to export');return;}
+    var blob=new Blob([buildGPX(w)],{type:'application/gpx+xml'});
+    var url=URL.createObjectURL(blob);
+    var a=document.createElement('a');
+    a.href=url;
+    a.download='walk-'+new Date(w.date).toISOString().slice(0,10)+'-'+w.id+'.gpx';
+    document.body.appendChild(a);a.click();
+    setTimeout(function(){URL.revokeObjectURL(url);a.remove();},1000);
+    toast('GPX exported');
+  }
+
+  // ---------- Wire up ----------
+  $('btnStart').onclick=go;
+  $('tabTrack').onclick=showTrack;
+  $('tabHistory').onclick=showHistory;
+  $('vbClear').onclick=clearReview;
+  $('vbGpx').onclick=function(){ downloadGPX(S.reviewWalk); };
+
+  // try to center on user immediately (without recording)
+  if('geolocation' in navigator){
+    navigator.geolocation.getCurrentPosition(function(pos){
+      var ll=[pos.coords.latitude,pos.coords.longitude];
+      map.setView(ll,16);
+      if(!S.marker) S.marker=L.marker(ll,{icon:posIcon}).addTo(map);
+      $('coordTxt').textContent=pos.coords.latitude.toFixed(5)+' , '+pos.coords.longitude.toFixed(5);
+      setAcc(pos.coords.accuracy);
+    },function(){/* silent — they'll grant on start */},{enableHighAccuracy:true,timeout:8000});
+  }
+
+  setTimeout(function(){map.invalidateSize();},300);
+  window.addEventListener('resize',function(){map.invalidateSize();});
+})();
+</script>
+</body>
+</html>
